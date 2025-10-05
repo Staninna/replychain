@@ -1,0 +1,8 @@
+@main
+> if a
+    > say "A"
+> else if b
+    > say "B"
+> else
+    > say "Z"
+

@@ -1,0 +1,12 @@
+[package]
+name = "replyc"
+version = "0.1.0"
+edition = "2021"
+description = "ReplyChain CLI: parse/run"
+authors = ["ReplyChain Team"]
+
+[dependencies]
+anyhow = { workspace = true }
+replychain-lexer = { path = "../lexer" }
+replychain-parser = { path = "../parser" }
+

@@ -1,0 +1,8 @@
+@main
+> while true
+    > say "first"
+    > continue
+    > say "second"
+    > break
+    > say "after"
+

@@ -1,0 +1,8 @@
+@greet(name: String) -> Unit
+> say "hi"
+
+@main
+> say "starting"
+> call @greet
+> say "done"
+

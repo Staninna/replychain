@@ -1,0 +1,28 @@
+use std::path::Path;
+use std::process::Command;
+
+fn bin_path() -> String {
+    std::env::var("CARGO_BIN_EXE_replyc").unwrap_or_else(|_| {
+        let manifest_dir = env!("CARGO_MANIFEST_DIR");
+        Path::new(manifest_dir).join("../../target/debug/replyc").to_string_lossy().into_owned()
+    })
+}
+
+fn find_ll(stem: &str) -> std::path::PathBuf {
+    let manifest_dir = env!("CARGO_MANIFEST_DIR");
+    let ws = Path::new(manifest_dir).join(format!("../../target/replyc/{}/out.ll", stem));
+    if ws.is_file() { ws } else { Path::new(manifest_dir).join(format!("target/replyc/{}/out.ll", stem)) }
+}
+
+#[test]
+fn nested_threads_have_functions() {
+    let bin = bin_path();
+    let manifest_dir = env!("CARGO_MANIFEST_DIR");
+    let ex = Path::new(manifest_dir).join("../../examples/nested_thread.rc");
+    let status = Command::new(&bin).arg("build").arg(&ex).args(["--emit","ir"]).status().unwrap();
+    assert!(status.success());
+    let ll = std::fs::read_to_string(find_ll("nested_thread")).unwrap();
+    assert!(ll.contains("define void @_thread_std()"), "missing std function\n{}", ll);
+    assert!(ll.contains("define void @_thread_io()"), "missing io function\n{}", ll);
+}
+

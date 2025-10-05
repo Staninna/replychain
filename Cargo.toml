@@ -1,0 +1,19 @@
+[workspace]
+members = [
+    "crates/lexer",
+    "crates/parser",
+    "crates/replyc"
+]
+resolver = "2"
+
+[workspace.package]
+edition = "2021"
+version = "0.1.0"
+authors = ["ReplyChain Team"]
+license = "MIT"
+
+[workspace.dependencies]
+ anyhow = "1"
+ logos = "0.13"
+ thiserror = "1"
+ nom = "7"

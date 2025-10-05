@@ -1,0 +1,5 @@
+@std
+> @io
+    > say "io hello"
+> say "done"
+
