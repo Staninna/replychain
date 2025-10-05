@@ -1,0 +1,13 @@
+[package]
+name = "replychain-parser"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+authors = ["ReplyChain Team"]
+description = "Parser for the ReplyChain programming language"
+
+[dependencies]
+anyhow = { workspace = true }
+thiserror = { workspace = true }
+replychain-lexer = { path = "../lexer" }
+nom = { workspace = true }

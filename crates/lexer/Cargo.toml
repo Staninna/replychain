@@ -1,0 +1,11 @@
+[package]
+name = "replychain-lexer"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+authors = ["ReplyChain Team"]
+description = "Lexer for the ReplyChain programming language"
+
+[dependencies]
+logos = { workspace = true }
+thiserror = { workspace = true }
