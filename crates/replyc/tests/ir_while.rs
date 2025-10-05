@@ -23,7 +23,12 @@ fn while_cond_cfg() {
     assert!(status.success());
     let ll = std::fs::read_to_string(find_ll("while_cond")).unwrap();
     assert!(ll.contains("while.cond."), "expected while.cond label\n{}", ll);
-    assert!(ll.contains("br i1 true"), "expected branch on true\n{}", ll);
+    assert!(ll.contains("icmp slt i64 1, 2"), "expected slt
+{}", ll);
+    assert!(ll.contains("icmp eq i64 0, 0"), "expected eq
+{}", ll);
+    assert!(ll.contains("and i1"), "expected and
+{}", ll);
 }
 
 #[test]

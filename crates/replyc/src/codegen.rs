@@ -37,7 +37,7 @@ impl Codegen {
         if let Some((name, len)) = self.string_pool.get(s) { return (name.clone(), *len); }
         let name = format!("@.str{}", self.next_str_id); self.next_str_id += 1;
         let encoded = encode_cstring(s); let len = encoded.len() + 1;
-        let global = format!("{} = private unnamed_addr constant [{} x i8] c\"{}\\00\", align 1\n", name, len, encoded);
+        let global = format!("{} = private unnamed_addr constant [{} x i8] c\"{}\00\", align 1\n", name, len, encoded);
         self.globals.push(global); self.string_pool.insert(s.to_string(), (name.clone(), len)); (name, len)
     }
 
@@ -86,8 +86,8 @@ impl Codegen {
     fn emit_block(&mut self, fg: &mut FuncGen, b: &ast::Block) -> Result<()> {
         for r in &b.replies {
             match r {
-                ast::Reply::Empty(_) => {}
-                ast::Reply::NestedThread(_) => {}
+                ast::Reply::Empty(_) => {} // do nothing
+                ast::Reply::NestedThread(_) => {} // do nothing
                 ast::Reply::Statement(s) => self.emit_stmt(fg, s)?,
             }
         }
@@ -100,6 +100,18 @@ impl Codegen {
                 if let Some(text) = unquote(&expr.repr) {
                     let (g, n) = self.intern_cstring(&text); let tmp = fg.tmp();
                     fg.emit(&format!("  %{} = call i32 @puts(i8* getelementptr inbounds ([{} x i8], [{} x i8]* {}, i64 0, i64 0))", tmp, n, n, g));
+                }
+                Ok(())
+            }
+            Some(ast::StatementKind::Let { name, value, .. }) => {
+                // just i64 for now
+                let ptr = fg.tmp();
+                fg.emit(&format!("  %{} = alloca i64, align 8", ptr));
+                fg.variables.insert(name.clone(), format!("%{}", ptr));
+                if let Some(val_expr) = value {
+                    let val_node = parse_cond(&val_expr.repr);
+                    let val_reg = emit_node_to_i64(fg, &val_node);
+                    fg.emit(&format!("  store i64 {}, i64* %{}, align 8", val_reg, ptr));
                 }
                 Ok(())
             }
@@ -164,11 +176,12 @@ struct FuncGen {
     terminated: bool,
     loop_stack: Vec<(String, String)>, // (continue->cond, break->end)
     tmp_id: usize,
+    variables: HashMap<String, String>, // var name -> ptr
 }
 
 impl FuncGen {
     fn new_void(name: String, next_block_id: usize) -> Self {
-        Self { name, code: String::new(), next_block_id, terminated: false, loop_stack: Vec::new(), tmp_id: 0 }
+        Self { name, code: String::new(), next_block_id, terminated: false, loop_stack: Vec::new(), tmp_id: 0, variables: HashMap::new() }
     }
     fn emit(&mut self, line: &str) { self.code.push_str(line); self.code.push('\n'); }
     fn emit_label(&mut self, label: String) { self.code.push_str(&format!("{}:\n", label)); self.terminated = false; }
@@ -188,75 +201,105 @@ fn lower_cond_to_i1(fg: &mut FuncGen, repr: &str) -> String {
     emit_node_to_i1(fg, &node)
 }
 
-fn parse_cond(repr: &str) -> Node {
-    // Tokenize by spaces; supports (), &&, ||, ==, !=, <, <=, >, >=, true/false, integers.
-    #[derive(Clone, Debug, PartialEq)]
-    enum Tok { Or, And, Eq, Ne, Lt, Le, Gt, Ge, LParen, RParen, Bool(bool), Int(i64), Ident }
-    fn lex(s: &str) -> Vec<Tok> {
-        let mut toks = Vec::new();
-        for w in s.split_whitespace() {
-            let t = match w {
-                "||" => Tok::Or,
-                "&&" => Tok::And,
-                "==" => Tok::Eq,
-                "!=" => Tok::Ne,
-                "<=" => Tok::Le,
-                ">=" => Tok::Ge,
-                "<" => Tok::Lt,
-                ">" => Tok::Gt,
-                "(" => Tok::LParen,
-                ")" => Tok::RParen,
-                "true" => Tok::Bool(true),
-                "false" => Tok::Bool(false),
-                _ => {
-                    if let Ok(v) = w.parse::<i64>() { Tok::Int(v) } else { Tok::Ident }
-                }
-            };
-            toks.push(t);
-        }
-        toks
+// Condition parsing: mini-language of ||, &&, comparisons, and integer/bool literals.
+#[derive(Clone, Debug, PartialEq)]
+enum Tok { Or, And, Eq, Ne, Lt, Le, Gt, Ge, Add, Sub, Mul, Div, LParen, RParen, Bool(bool), Int(i64), Ident(String) }
+#[derive(Clone, Debug)]
+enum Node { Bool(bool), Int(i64), Ident(String), Or(Box<Node>, Box<Node>), And(Box<Node>, Box<Node>), Cmp(&'static str, Box<Node>, Box<Node>), Add(Box<Node>, Box<Node>), Sub(Box<Node>, Box<Node>), Mul(Box<Node>, Box<Node>), Div(Box<Node>, Box<Node>) }
+
+fn lex_cond(s: &str) -> Vec<Tok> {
+    let mut toks = Vec::new();
+    for w in s.split_whitespace() {
+        let t = match w {
+            "||" => Tok::Or,
+            "&&" => Tok::And,
+            "==" => Tok::Eq,
+            "!=" => Tok::Ne,
+            "<=" => Tok::Le,
+            ">=" => Tok::Ge,
+            "<" => Tok::Lt,
+            ">" => Tok::Gt,
+            "+" => Tok::Add,
+            "-" => Tok::Sub,
+            "*" => Tok::Mul,
+            "/" => Tok::Div,
+            "(" => Tok::LParen,
+            ")" => Tok::RParen,
+            "true" => Tok::Bool(true),
+            "false" => Tok::Bool(false),
+            _ => {
+                if let Ok(v) = w.parse::<i64>() { Tok::Int(v) } else { Tok::Ident(w.to_string()) }
+            }
+        };
+        toks.push(t);
     }
-    #[derive(Clone, Debug)]
-    enum Node { Bool(bool), Int(i64), Or(Box<Node>, Box<Node>), And(Box<Node>, Box<Node>), Cmp(&'static str, Box<Node>, Box<Node>) }
-    struct P { toks: Vec<Tok>, i: usize }
-    impl P {
-        fn peek(&self) -> Option<&Tok> { self.toks.get(self.i) }
-        fn eat(&mut self) { self.i += 1; }
-        fn parse(&mut self) -> Node { self.parse_or() }
-        fn parse_or(&mut self) -> Node {
-            let mut n = self.parse_and();
-            while matches!(self.peek(), Some(Tok::Or)) { self.eat(); let r = self.parse_and(); n = Node::Or(Box::new(n), Box::new(r)); }
-            n
+    toks
+}
+
+struct CondParser { toks: Vec<Tok>, i: usize }
+impl CondParser {
+    fn peek(&self) -> Option<&Tok> { self.toks.get(self.i) }
+    fn eat(&mut self) { self.i += 1; }
+    fn parse(&mut self) -> Node { self.parse_or() }
+    fn parse_or(&mut self) -> Node {
+        let mut n = self.parse_and();
+        while matches!(self.peek(), Some(Tok::Or)) { self.eat(); let r = self.parse_and(); n = Node::Or(Box::new(n), Box::new(r)); }
+        n
+    }
+    fn parse_and(&mut self) -> Node {
+        let mut n = self.parse_cmp();
+        while matches!(self.peek(), Some(Tok::And)) { self.eat(); let r = self.parse_cmp(); n = Node::And(Box::new(n), Box::new(r)); }
+        n
+    }
+    fn parse_cmp(&mut self) -> Node {
+        let mut n = self.parse_add_sub();
+        match self.peek() {
+            Some(Tok::Eq) => { self.eat(); let r = self.parse_add_sub(); n = Node::Cmp("eq", Box::new(n), Box::new(r)); }
+            Some(Tok::Ne) => { self.eat(); let r = self.parse_add_sub(); n = Node::Cmp("ne", Box::new(n), Box::new(r)); }
+            Some(Tok::Lt) => { self.eat(); let r = self.parse_add_sub(); n = Node::Cmp("lt", Box::new(n), Box::new(r)); }
+            Some(Tok::Le) => { self.eat(); let r = self.parse_add_sub(); n = Node::Cmp("le", Box::new(n), Box::new(r)); }
+            Some(Tok::Gt) => { self.eat(); let r = self.parse_add_sub(); n = Node::Cmp("gt", Box::new(n), Box::new(r)); }
+            Some(Tok::Ge) => { self.eat(); let r = self.parse_add_sub(); n = Node::Cmp("ge", Box::new(n), Box::new(r)); }
+            _ => {} // no comparison
         }
-        fn parse_and(&mut self) -> Node {
-            let mut n = self.parse_cmp();
-            while matches!(self.peek(), Some(Tok::And)) { self.eat(); let r = self.parse_cmp(); n = Node::And(Box::new(n), Box::new(r)); }
-            n
-        }
-        fn parse_cmp(&mut self) -> Node {
-            let mut n = self.parse_primary();
+        n
+    }
+    fn parse_add_sub(&mut self) -> Node {
+        let mut n = self.parse_mul_div();
+        loop {
             match self.peek() {
-                Some(Tok::Eq) => { self.eat(); let r = self.parse_primary(); n = Node::Cmp("eq", Box::new(n), Box::new(r)); }
-                Some(Tok::Ne) => { self.eat(); let r = self.parse_primary(); n = Node::Cmp("ne", Box::new(n), Box::new(r)); }
-                Some(Tok::Lt) => { self.eat(); let r = self.parse_primary(); n = Node::Cmp("lt", Box::new(n), Box::new(r)); }
-                Some(Tok::Le) => { self.eat(); let r = self.parse_primary(); n = Node::Cmp("le", Box::new(n), Box::new(r)); }
-                Some(Tok::Gt) => { self.eat(); let r = self.parse_primary(); n = Node::Cmp("gt", Box::new(n), Box::new(r)); }
-                Some(Tok::Ge) => { self.eat(); let r = self.parse_primary(); n = Node::Cmp("ge", Box::new(n), Box::new(r)); }
-                _ => {}
+                Some(Tok::Add) => { self.eat(); let r = self.parse_mul_div(); n = Node::Add(Box::new(n), Box::new(r)); }
+                Some(Tok::Sub) => { self.eat(); let r = self.parse_mul_div(); n = Node::Sub(Box::new(n), Box::new(r)); }
+                _ => break
             }
-            n
         }
-        fn parse_primary(&mut self) -> Node {
-            match self.peek().cloned() {
-                Some(Tok::Bool(b)) => { self.eat(); Node::Bool(b) }
-                Some(Tok::Int(v)) => { self.eat(); Node::Int(v) }
-                Some(Tok::LParen) => { self.eat(); let n = self.parse_or(); if matches!(self.peek(), Some(Tok::RParen)) { self.eat(); } n }
-                _ => { self.eat(); Node::Bool(true) } // unknown identifiers default to true
+        n
+    }
+    fn parse_mul_div(&mut self) -> Node {
+        let mut n = self.parse_primary();
+        loop {
+            match self.peek() {
+                Some(Tok::Mul) => { self.eat(); let r = self.parse_primary(); n = Node::Mul(Box::new(n), Box::new(r)); }
+                Some(Tok::Div) => { self.eat(); let r = self.parse_primary(); n = Node::Div(Box::new(n), Box::new(r)); }
+                _ => break
             }
+        }
+        n
+    }
+    fn parse_primary(&mut self) -> Node {
+        match self.peek().cloned() {
+            Some(Tok::Bool(b)) => { self.eat(); Node::Bool(b) }
+            Some(Tok::Int(v)) => { self.eat(); Node::Int(v) }
+            Some(Tok::Ident(s)) => { self.eat(); Node::Ident(s) }
+            Some(Tok::LParen) => { self.eat(); let n = self.parse_or(); if matches!(self.peek(), Some(Tok::RParen)) { self.eat(); } n }
+            _ => { self.eat(); Node::Bool(true) } // unknown tokens default to true
         }
     }
-    let toks = lex(repr);
-    let mut p = P { toks, i: 0 };
+}
+
+fn parse_cond(repr: &str) -> Node {
+    let toks = lex_cond(repr);
+    let mut p = CondParser { toks, i: 0 };
     p.parse()
 }
 
@@ -267,6 +310,12 @@ fn emit_node_to_i1(fg: &mut FuncGen, n: &N) -> String {
         N::Int(v) => {
             let tmp = fg.tmp();
             fg.emit(&format!("  %{} = icmp ne i64 {}, 0", tmp, v));
+            format!("%{}", tmp)
+        }
+        N::Ident(_name) => {
+            let i64v = emit_node_to_i64(fg, n);
+            let tmp = fg.tmp();
+            fg.emit(&format!("  %{} = icmp ne i64 {}, 0", tmp, i64v));
             format!("%{}", tmp)
         }
         N::Or(a, b) => {
@@ -291,6 +340,12 @@ fn emit_node_to_i1(fg: &mut FuncGen, n: &N) -> String {
             fg.emit(&format!("  %{} = icmp {} i64 {}, {}", tmp, pred, la, lb));
             format!("%{}", tmp)
         }
+        N::Add(..) | N::Sub(..) | N::Mul(..) | N::Div(..) => {
+            let i64v = emit_node_to_i64(fg, n);
+            let tmp = fg.tmp();
+            fg.emit(&format!("  %{} = icmp ne i64 {}, 0", tmp, i64v));
+            format!("%{}", tmp)
+        }
     }
 }
 
@@ -298,6 +353,44 @@ fn emit_node_to_i64(fg: &mut FuncGen, n: &N) -> String {
     match n {
         N::Int(v) => v.to_string(),
         N::Bool(b) => if *b { "1".to_string() } else { "0".to_string() },
+        N::Ident(name) => {
+            if let Some(ptr) = fg.variables.get(name).cloned() {
+                let tmp = fg.tmp();
+                fg.emit(&format!("  %{} = load i64, i64* {}, align 8", tmp, &ptr));
+                format!("%{}", tmp)
+            } else {
+                // variable not found, what to do? For now, return 0
+                "0".to_string()
+            }
+        }
+        N::Add(a, b) => {
+            let la = emit_node_to_i64(fg, a);
+            let lb = emit_node_to_i64(fg, b);
+            let tmp = fg.tmp();
+            fg.emit(&format!("  %{} = add nsw i64 {}, {}", tmp, la, lb));
+            format!("%{}", tmp)
+        }
+        N::Sub(a, b) => {
+            let la = emit_node_to_i64(fg, a);
+            let lb = emit_node_to_i64(fg, b);
+            let tmp = fg.tmp();
+            fg.emit(&format!("  %{} = sub nsw i64 {}, {}", tmp, la, lb));
+            format!("%{}", tmp)
+        }
+        N::Mul(a, b) => {
+            let la = emit_node_to_i64(fg, a);
+            let lb = emit_node_to_i64(fg, b);
+            let tmp = fg.tmp();
+            fg.emit(&format!("  %{} = mul nsw i64 {}, {}", tmp, la, lb));
+            format!("%{}", tmp)
+        }
+        N::Div(a, b) => {
+            let la = emit_node_to_i64(fg, a);
+            let lb = emit_node_to_i64(fg, b);
+            let tmp = fg.tmp();
+            fg.emit(&format!("  %{} = sdiv i64 {}, {}", tmp, la, lb));
+            format!("%{}", tmp)
+        }
         // For composite booleans, compute to i1 then zext to i64
         N::Or(..) | N::And(..) | N::Cmp(..) => {
             let i1v = emit_node_to_i1(fg, n);
